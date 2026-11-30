@@ -1,0 +1,36 @@
+## Interface: 16001
+## Title: Chat Translator
+## Title-ruRU: Переводчик чата
+## Notes: Real-time chat translator for Russian
+## Notes-ruRU: Переводчик чата на русский язык в реальном времени
+## Author: ZamestoTV
+## IconTexture: Interface\AddOns\ZamestoTV_ChatTranslator\Icons\goblin
+## Version: 4.4
+## SavedVariables: ConfigOptions, TranslationStore
+## X-License: Add-on code (c) ZamestoTV; dictionary data in RuEnDict_OpenRussian*.lua and UserTranslations_OpenRussian.lua: CC BY-SA 4.0 (OpenRussian.org)
+## X-Credits: OpenRussian.org dictionary data (https://en.openrussian.org), see LICENSE_OpenRussian.txt
+
+## Category-enUS: Addons ZamestoTV
+## Category-ruRU: Аддоны ZamestoTV
+
+UserTranslations.lua
+UserTranslations_Extra.lua
+UserTranslations_Slang.lua
+UserTranslations_Instances.lua
+UserTranslations_Phrases.lua
+UserTranslations_OpenRussian.lua
+UserTranslations_Glossary.lua
+UserTranslations_Forever.lua
+UserTranslations_Instancias.lua
+ChatTranslator.lua
+Copy.lua
+RuEnDict_OpenRussian.lua
+RuEnDict_OpenRussian_Forms.lua
+RuEnDict_Words.lua
+RuEnDict_Phrases.lua
+RuEnDict_Glossary.lua
+RuEnDict_Forever.lua
+RuEnDict_Instancias.lua
+RuEnEngine.lua
+Translator.lua
+

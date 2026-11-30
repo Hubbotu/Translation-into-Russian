@@ -1,0 +1,18 @@
+ZamestoTV Chat Translator 4.4 -- data credits
+
+* RuEnDict_OpenRussian.lua / RuEnDict_OpenRussian_Forms.lua / UserTranslations_OpenRussian.lua
+  Derived from the OpenRussian.org dictionary data
+  (https://en.openrussian.org, CSV export: https://github.com/Badestrand/russian-dictionary),
+  licensed CC BY-SA 4.0 -- full text in LICENSE_OpenRussian.txt.
+  Changes: first usable English gloss per entry, regrouped into the add-on's N/V/A/X/F tables,
+  exact inflected forms added where the engine's suffix rules cannot derive them.
+  Under the ShareAlike term, these two files (and adaptations of them) stay under CC BY-SA 4.0.
+
+* UserTranslations_Glossary.lua / RuEnDict_Glossary.lua
+  Chat-abbreviation facts taken from a supplied multi-language glossary; all wording rewritten.
+
+* UserTranslations_Instancias.lua / RuEnDict_Instancias.lua
+  Official dungeon and raid names from the supplied "Instancias" glossary.
+
+* UserTranslations_Forever.lua / RuEnDict_Forever.lua
+  World of Warcraft: Forever player terms (layers, rulesets, Legacy, camping ...); wording original.
