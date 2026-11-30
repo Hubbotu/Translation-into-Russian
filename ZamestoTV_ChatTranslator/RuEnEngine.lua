@@ -592,14 +592,43 @@ end
 -------------------------------------------------------------
 -- Protected parts: links, textures, raid markers, URLs
 -------------------------------------------------------------
+-- Unusual space-like characters (no-break, thin, zero-width, ideographic spaces, "▯" boxes, ...) are
+-- turned into ordinary spaces / removed, so words are split correctly and no empty boxes are shown.
+local function NormalizeSpaces(s)
+    if type(s) ~= "string" or not s:find("[\194\226\227\239]") then return s end
+    local original = s
+    s = s:gsub("\194\160", " ")              -- no-break space
+    s = s:gsub("\226\128[\128-\138]", " ")   -- en / em / thin / hair / figure spaces
+    s = s:gsub("\226\128\175", " ")          -- narrow no-break space
+    s = s:gsub("\226\129\159", " ")          -- medium mathematical space
+    s = s:gsub("\227\128\128", " ")          -- ideographic space
+    s = s:gsub("\226\128[\139-\141]", "")    -- zero-width space / non-joiner / joiner
+    s = s:gsub("\226\129\160", "")           -- word joiner
+    s = s:gsub("\239\187\191", "")           -- BOM / zero-width no-break space
+    s = s:gsub("\226\150[\161\175]", " ")    -- white boxes
+    s = s:gsub("\239\191\189", " ")          -- replacement character
+    if s ~= original then s = (s:gsub("  +", " ")) end   -- no double spaces left behind
+    return s
+end
+
 local function ProtectedEnd(s, i)
     local c = s:sub(i, i)
     if c == "|" then
         local n = s:sub(i + 1, i + 1)
         local _, e
         if n == "c" then
-            _, e = s:find("^|c%x%x%x%x%x%x%x%x|H.-|h.-|h|r", i)
-            if not e then _, e = s:find("^|c%x%x%x%x%x%x%x%x|H.-|h.-|h", i) end
+            -- colour start: |cAARRGGBB  or the named form  |cnIQ4:  (modern clients)
+            local _, ce = s:find("^|c%x%x%x%x%x%x%x%x", i)
+            if not ce then _, ce = s:find("^|cn[%w_%.%-]+:", i) end
+            if ce then
+                if s:sub(ce + 1, ce + 2) == "|H" then          -- coloured link: protect it as a whole
+                    _, e = s:find("^|H.-|h.-|h|r", ce + 1)
+                    if not e then _, e = s:find("^|H.-|h.-|h", ce + 1) end
+                end
+                e = e or ce                                     -- a bare colour start is protected too
+            end
+        elseif n == "r" or n == "n" then
+            e = i + 1                                           -- |r (colour end) and |n must never be translated
         elseif n == "H" then
             _, e = s:find("^|H.-|h.-|h", i)
         elseif n == "T" then
@@ -633,6 +662,7 @@ end
 function Engine.Translate(text)
     if type(text) ~= "string" or text == "" then return "", "", 0 end
     if not Engine.IsReady() then return nil end
+    text = NormalizeSpaces(text)
 
     local plainOut, colOut, unknown, ulist = {}, {}, 0, {}
     local len, i, textStart = #text, 1, 1

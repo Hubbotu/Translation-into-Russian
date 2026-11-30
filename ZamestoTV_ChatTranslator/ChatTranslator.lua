@@ -1,14 +1,3 @@
----------------------------------------------------------
--- ZamestoTV Chat Translator PRO
---  - Item / spell / quest links are never touched
---  - Reliable language detection (UTF-8 aware, scored)
---  - Translation + language caches
---  - Modern settings panel (Retail + Classic fallback)
----------------------------------------------------------
-
----------------------------------------------------------
--- SavedVariables (DO NOT SET DEFAULTS HERE)
----------------------------------------------------------
 TranslationStore = TranslationStore or {}
 ConfigOptions    = ConfigOptions or {}
 
@@ -110,6 +99,23 @@ local function Utf8Lower(s)
     return s
 end
 
+local function NormalizeSpaces(s)
+    if type(s) ~= "string" or not s:find("[\194\226\227\239]") then return s end
+    local original = s
+    s = s:gsub("\194\160", " ")              -- no-break space
+    s = s:gsub("\226\128[\128-\138]", " ")   -- en / em / thin / hair / figure spaces
+    s = s:gsub("\226\128\175", " ")          -- narrow no-break space
+    s = s:gsub("\226\129\159", " ")          -- medium mathematical space
+    s = s:gsub("\227\128\128", " ")          -- ideographic space
+    s = s:gsub("\226\128[\139-\141]", "")    -- zero-width space / non-joiner / joiner
+    s = s:gsub("\226\129\160", "")           -- word joiner
+    s = s:gsub("\239\187\191", "")           -- BOM / zero-width no-break space
+    s = s:gsub("\226\150[\161\175]", " ")    -- white boxes
+    s = s:gsub("\239\191\189", " ")          -- replacement character
+    if s ~= original then s = (s:gsub("  +", " ")) end   -- no double spaces left behind
+    return s
+end
+
 ---------------------------------------------------------
 -- Message splitting: text vs. protected parts
 --   protected = item/spell/quest/achievement links, textures,
@@ -123,8 +129,18 @@ local function MatchProtected(s, i)
         local n = s:sub(i + 1, i + 1)
         local _, e
         if n == "c" then
-            _, e = s:find("^|c%x%x%x%x%x%x%x%x|H.-|h.-|h|r", i)
-            if not e then _, e = s:find("^|c%x%x%x%x%x%x%x%x|H.-|h.-|h", i) end
+            -- colour start: |cAARRGGBB  or the named form  |cnIQ4:  (modern clients)
+            local _, ce = s:find("^|c%x%x%x%x%x%x%x%x", i)
+            if not ce then _, ce = s:find("^|cn[%w_%.%-]+:", i) end
+            if ce then
+                if s:sub(ce + 1, ce + 2) == "|H" then          -- coloured link: protect it as a whole
+                    _, e = s:find("^|H.-|h.-|h|r", ce + 1)
+                    if not e then _, e = s:find("^|H.-|h.-|h", ce + 1) end
+                end
+                e = e or ce                                     -- a bare colour start is protected too
+            end
+        elseif n == "r" or n == "n" then
+            e = i + 1                                           -- |r (colour end) and |n must never be translated
         elseif n == "H" then
             _, e = s:find("^|H.-|h.-|h", i)
         elseif n == "T" then
@@ -186,7 +202,7 @@ local function ExtractPlainText(msg)
     local parts = {}
     for _, seg in ipairs(SplitMessage(msg)) do
         if not seg.protected then
-            parts[#parts + 1] = seg.text
+            parts[#parts + 1] = NormalizeSpaces(seg.text)
         end
     end
     return table.concat(parts, " ")
@@ -194,10 +210,6 @@ end
 
 ---------------------------------------------------------
 -- Language detection
---  * words are scored per language; words shared between languages
---    ("como", "con", "una", ...) split their point between them
---  * accented letters add extra evidence
---  * ties / weak evidence => "unknown" (no wrong flag is shown)
 ---------------------------------------------------------
 local WORD_LISTS = {
     german = {
@@ -381,7 +393,7 @@ local function InitializeTranslations()
             -- keys that contain capitals or non-ASCII letters. ~40 000 entries
             -- would otherwise cost a noticeable hitch at login.
             if src:find("[%u\128-\255]") then src = Utf8Lower(src) end
-            TranslationStore[src] = dst
+            TranslationStore[src] = NormalizeSpaces(dst)
             count = count + 1
         end
     end
@@ -400,9 +412,6 @@ end
 local WORD_PATTERN = "[%w'+\128-\255]+"
 local MAX_PHRASE   = 7
 
--- Single-word lookup with a conservative fallback for English plurals and
--- possessives ("guys's", "parties", "boxes", "players"): the stem must be
--- at least 3 letters long and present in the dictionary.
 local function LookupWord(w)
     local dst = TranslationStore[w]
     if dst then return dst end
@@ -514,6 +523,16 @@ local function TranslateTextPart(part)
     return lead .. pre .. table.concat(out) .. trail
 end
 
+local ESCAPES = { "|c", "|r", "|H", "|h", "|T", "|t", "|A", "|a", "|K", "|k", "|n" }
+local function EscapesPreserved(a, b)
+    for _, e in ipairs(ESCAPES) do
+        local _, ca = a:gsub(e, "")
+        local _, cb = b:gsub(e, "")
+        if ca ~= cb then return false end
+    end
+    return true
+end
+
 -- Translates a full chat message. Links & co. are passed through untouched.
 local function TranslateMessage(msg)
     local cached = TranslationCache[msg]
@@ -526,7 +545,7 @@ local function TranslateMessage(msg)
         if seg.protected then
             out[#out + 1] = seg.text
         else
-            local t = TranslateTextPart(seg.text)
+            local t = TranslateTextPart(NormalizeSpaces(seg.text))
             if t then
                 out[#out + 1] = t
                 changed = true
@@ -537,6 +556,9 @@ local function TranslateMessage(msg)
     end
 
     local result = changed and table.concat(out) or nil
+    -- safety net: every escape sequence of the original must still be there, otherwise colours
+    -- would bleed or links would stop working - in that case the message is left untouched
+    if result and not EscapesPreserved(msg, result) then result = nil end
     if CountEntries(TranslationCache) > CACHE_LIMIT then wipe(TranslationCache) end
     TranslationCache[msg] = result or false
     return result
@@ -574,10 +596,6 @@ local function ShouldTranslateEvent(event)
 end
 
 local function ChatFilter(self, event, message, sender, ...)
-    -- Midnight (12.x): inside dungeons / raids, during boss encounters, Mythic+
-    -- and rated PvP the chat text is a "secret value". Addons may store or pass
-    -- it on, but any string operation on it raises an error - so such messages
-    -- are left to Blizzard untouched.
     if issecret(message) then return false end
     if type(message) ~= "string" or message == "" then return false end
     if not ShouldTranslateEvent(event) then return false end
@@ -588,8 +606,6 @@ local function ChatFilter(self, event, message, sender, ...)
         return false -- nothing but links / symbols
     end
 
-    -- The dictionary is English -> Russian, so only English (or language-neutral
-    -- text such as "lfm tank dps") can be translated. Foreign text just gets a tag.
     if lang == "english" or lang == "unknown" then
         local translation = ConfigOptions.translateEnglish and TranslateMessage(message) or nil
         if translation then
@@ -609,8 +625,6 @@ local function ChatFilter(self, event, message, sender, ...)
     return false, prefix .. message, sender, ...
 end
 
--- A chat filter that errors can break the whole chat window, so the real filter
--- runs under pcall: on any unexpected error the message is simply shown as is.
 local function SafeChatFilter(...)
     local function finish(ok, ...)
         if not ok then return false end

@@ -1,10 +1,3 @@
--------------------------------------------------------------
--- ZamestoTV Copy Chat
---  - /copy, /copy add, /copy clear, /copy show
---  - Copy icon on every chat window (fades in on hover)
---  - Modern flat window: resizable, plain-text mode, auto-select
--------------------------------------------------------------
-
 local upper = string.upper
 local TheFrame
 
@@ -75,9 +68,6 @@ local C = {
     btnHot = { 0.27, 0.30, 0.38, 1 },
 }
 
--- Scroll frame templates changed over the years (UIPanelScrollFrameTemplate is a
--- legacy template; ScrollFrameTemplate is its replacement). Try both, then fall
--- back to a bare ScrollFrame so the window never fails to build.
 local function MakeScrollFrame(name, parent)
     for _, template in ipairs({ "UIPanelScrollFrameTemplate", "ScrollFrameTemplate" }) do
         local ok, frame = pcall(CreateFrame, "ScrollFrame", name, parent, template)
@@ -135,6 +125,7 @@ end
 local function StripFormatting(s)
     s = s:gsub("|H.-|h(.-)|h", "%1")          -- links -> their visible text
     s = s:gsub("|c%x%x%x%x%x%x%x%x", "")      -- colour start
+    s = s:gsub("|cn[%w_%.%-]+:", "")          -- named colour start (modern clients)
     s = s:gsub("|r", "")                      -- colour end
     s = s:gsub("|T.-|t", "")                  -- inline textures
     s = s:gsub("|A.-|a", "")                  -- atlas icons

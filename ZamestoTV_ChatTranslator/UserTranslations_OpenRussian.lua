@@ -1,8 +1,3 @@
--- ZamestoTV Chat Translator: English -> Russian terms mirrored from the Russian -> English dictionary (v4.4)
--- Every term of RuEnDict_Words / _Phrases / _Glossary / _OpenRussian is available in the other direction too.
--- Russian side: lemma (nouns, adjectives), infinitive (verbs); plural nominative and past tense where known.
--- Source of the OpenRussian part: OpenRussian.org, CC BY-SA 4.0 (see LICENSE_OpenRussian.txt).
--- Adds only keys that no other English->Russian file defines.
 RussianTranslationChat = RussianTranslationChat or {}
 do
 local T = RussianTranslationChat
