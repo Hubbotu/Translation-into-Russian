@@ -1,4 +1,5 @@
 local TheFrame
+local function Direction() return ConfigOptions.translatorDir == "enru" and "enru" or "ruen" end
 
 local ADDON_PATH = "Interface\\AddOns\\ZamestoTV_ChatTranslator\\"
 local FLAG_RU    = ADDON_PATH .. "Icons\\russian"
@@ -7,8 +8,11 @@ local FLAG_EN    = ADDON_PATH .. "Icons\\british"
 -------------------------------------------------------------
 -- Localisation
 -------------------------------------------------------------
-local L = (GetLocale() == "ruRU") and {
-    title       = "Переводчик  RU → EN",
+local STRINGS = {
+  ru = {
+    title       = "Переводчик",
+    swap        = "Сменить направление",
+    enHint      = "Введите текст на английском…",
     ruLabel     = "Русский",
     enLabel     = "English",
     placeholder = "Введите текст на русском…",
@@ -18,9 +22,12 @@ local L = (GetLocale() == "ruRU") and {
     chars       = "симв.",
     unknown     = "Не переведено",
     noDict      = "Словарь перевода не загружен. Проверьте строки RuEnDict_*.lua и RuEnEngine.lua в .toc файле.",
-    copyHint    = "Текст выделен — нажмите Ctrl+C",
-} or {
-    title       = "Translator  RU → EN",
+    copyHint    = "Текст выделен - нажмите Ctrl+C",
+  },
+  en = {
+    title       = "Translator",
+    swap        = "Swap direction",
+    enHint      = "Type English text here…",
     ruLabel     = "Russian",
     enLabel     = "English",
     placeholder = "Type Russian text here…",
@@ -31,7 +38,12 @@ local L = (GetLocale() == "ruRU") and {
     unknown     = "Not translated",
     noDict      = "Translation dictionary not loaded. Check the RuEnDict_*.lua and RuEnEngine.lua lines in the .toc file.",
     copyHint    = "Text selected - press Ctrl+C",
+  },
 }
+-- looked up on every access, so the interface language can change at any time
+local L = setmetatable({}, { __index = function(_, key)
+    return STRINGS[ZamestoTV_Chat.IsRussian() and "ru" or "en"][key]
+end })
 
 -------------------------------------------------------------
 -- Look & feel (same palette as the copy window)
@@ -129,6 +141,7 @@ local function CreatePane(parent, flagTexture, labelText, readOnly)
     label:SetPoint("LEFT", flag, "RIGHT", 8, 0)
     label:SetText(labelText)
     label:SetTextColor(1, 1, 1)
+    pane.Flag, pane.Label = flag, label
 
     pane.Counter = head:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     pane.Counter:SetPoint("RIGHT", -8, 0)
@@ -139,6 +152,7 @@ local function CreatePane(parent, flagTexture, labelText, readOnly)
     mark:SetPoint("BOTTOMRIGHT", -18, 8)
     mark:SetTexture(flagTexture)
     mark:SetAlpha(0.07)
+    pane.Mark = mark
 
     -- scroll frame -------------------------------------------
     local scrollName = "ZamestoTVTranslatorScroll" .. paneCounter
@@ -222,9 +236,13 @@ local function DoTranslate(f)
         return
     end
 
+    src = ZamestoTV_Chat.CleanSpaces(src)
     local engine = ZamestoTV_RuEn
     local plain, _, unknownCount, unknownWords
-    if engine and engine.Translate then
+    if Direction() == "enru" then
+        -- line by line, so line breaks survive the grammar pass
+        plain = src:gsub("[^\n]+", function(line) return ZamestoTV_Chat.TranslateEnRu(line) or line end)
+    elseif engine and engine.Translate then
         plain, _, unknownCount, unknownWords = engine.Translate(src)
     end
 
@@ -249,7 +267,7 @@ local function DoTranslate(f)
             end
         end
         local more = (unknownCount > #list) and " …" or ""
-        f.Unknown:SetText("|cFFFFA860" .. L.unknown .. " (" .. unknownCount .. "):|r  " ..
+        f.Unknown:SetText("|cFFFFA860" .. L.unknown .. " (" .. unknownCount .. "):|r " ..
                           "|cFFB8BCC4" .. table.concat(list, ", ") .. more .. "|r")
     else
         f.Unknown:SetText("")
@@ -259,6 +277,20 @@ end
 local function Schedule(f)
     f.dirty = true
     f.delay = 0.15
+end
+
+local function ApplyDirection(f)
+    local enru = Direction() == "enru"
+    local function set(pane, english)
+        local flag = english and FLAG_EN or FLAG_RU
+        pane.Flag:SetTexture(flag)
+        pane.Mark:SetTexture(flag)
+        pane.Label:SetText(english and L.enLabel or L.ruLabel)
+    end
+    set(f.In, enru)
+    set(f.Out, not enru)
+    f.In.Placeholder:SetText(enru and L.enHint or L.placeholder)
+    f.Title:SetText(L.title .. (enru and " EN - RU" or " RU - EN"))
 end
 
 -------------------------------------------------------------
@@ -303,11 +335,12 @@ local function CreateWindow()
     local fl1 = bar:CreateTexture(nil, "ARTWORK")
     fl1:SetSize(24, 12)
     fl1:SetPoint("LEFT", 10, 0)
-    fl1:SetTexture(FLAG_RU)
+    fl1:SetTexture(FLAG_RU)    -- title bar keeps both flags
 
     local title = bar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("LEFT", fl1, "RIGHT", 8, 0)
     title:SetText(L.title)
+    f.Title = title
     title:SetTextColor(1, 1, 1)
 
     local fl2 = bar:CreateTexture(nil, "ARTWORK")
@@ -353,6 +386,15 @@ local function CreateWindow()
         DoTranslate(f)
     end)
     clearBtn:SetPoint("BOTTOMLEFT", 10, 11)
+
+    local swapBtn = FlatButton(bar, L.swap, 160, function()
+        ConfigOptions.translatorDir = Direction() == "ruen" and "enru" or "ruen"
+        local previous = right.EditBox:GetText()
+        ApplyDirection(f)
+        left.EditBox:SetText(previous)
+        DoTranslate(f)
+    end)
+    swapBtn:SetPoint("RIGHT", close, "LEFT", -8, 0)
 
     -- footer: right -----------------------------------------
     local copyBtn
@@ -414,6 +456,15 @@ local function CreateWindow()
         end)
     end)
 
+    ZamestoTV_Chat.OnLanguageChanged(function()
+        clearBtn.label:SetText(L.clear)
+        swapBtn.label:SetText(L.swap)
+        copyBtn.label:SetText(L.copy)
+        ApplyDirection(f)
+        DoTranslate(f)
+    end)
+
+    ApplyDirection(f)
     tinsert(UISpecialFrames, "ZamestoTVTranslatorFrame")
     return f
 end
@@ -430,13 +481,15 @@ function ZamestoTV_ToggleTranslator()
     end
 end
 
-function ZamestoTV_OpenTranslator(text)
+function ZamestoTV_OpenTranslator(text, dir)
     if not TheFrame then TheFrame = CreateWindow() end
-    TheFrame:Show()
     if type(text) == "string" and text ~= "" then
+        ConfigOptions.translatorDir = dir or (text:find("[\208\209]") and "ruen" or "enru")
+        ApplyDirection(TheFrame)
         TheFrame.In.EditBox:SetText(text)
-        DoTranslate(TheFrame)
     end
+    TheFrame:Show()
+    DoTranslate(TheFrame)
 end
 
 SLASH_ZAMESTOTVTRANS1 = "/ztrans"

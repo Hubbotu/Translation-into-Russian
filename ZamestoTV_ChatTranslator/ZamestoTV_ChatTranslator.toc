@@ -1,13 +1,13 @@
-## Interface: 16001
+## Interface: 120107
 ## Title: Chat Translator
 ## Title-ruRU: Переводчик чата
 ## Notes: Real-time chat translator for Russian
 ## Notes-ruRU: Переводчик чата на русский язык в реальном времени
 ## Author: ZamestoTV
 ## IconTexture: Interface\AddOns\ZamestoTV_ChatTranslator\Icons\goblin
-## Version: 4.4.1
+## Version: 5.3
 ## SavedVariables: ConfigOptions, TranslationStore
-## X-License: Add-on code (c) ZamestoTV; dictionary data in RuEnDict_OpenRussian*.lua and UserTranslations_OpenRussian.lua: CC BY-SA 4.0 (OpenRussian.org)
+## X-License: Add-on code (c) ZamestoTV; dictionary and morphology data (RuEnDict_OpenRussian*, UserTranslations_OpenRussian/Dictionary/Forms, RuMorph_*, RuGrammar_Verbs/Nouns): CC BY-SA 4.0 (OpenRussian.org)
 ## X-Credits: OpenRussian.org dictionary data (https://en.openrussian.org), see LICENSE_OpenRussian.txt
 
 ## Category-enUS: Addons ZamestoTV
@@ -22,7 +22,18 @@ UserTranslations_OpenRussian.lua
 UserTranslations_Glossary.lua
 UserTranslations_Forever.lua
 UserTranslations_Instancias.lua
+UserTranslations_Gamer.lua
+UserTranslations_Dictionary.lua
+UserTranslations_Forms.lua
+RuMorph_Nouns.lua
+RuMorph_Adjectives.lua
+RuMorph_Verbs.lua
+RuMorph_Slang.lua
+RuGrammar_Verbs.lua
+RuGrammar_Nouns.lua
+RuGrammar.lua
 ChatTranslator.lua
+ChatDisplay.lua
 Copy.lua
 RuEnDict_OpenRussian.lua
 RuEnDict_OpenRussian_Forms.lua
@@ -33,4 +44,6 @@ RuEnDict_Forever.lua
 RuEnDict_Instancias.lua
 RuEnEngine.lua
 Translator.lua
-
+Outgoing.lua
+Minimap.lua
+Options.lua

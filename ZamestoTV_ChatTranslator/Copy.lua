@@ -12,10 +12,11 @@ local issecret = issecretvalue or function() return false end
 -------------------------------------------------------------
 -- Localisation (ruRU / everything else)
 -------------------------------------------------------------
-local L = (GetLocale() == "ruRU") and {
+local STRINGS = {
+  ru = {
     title     = "Копирование чата",
     lines     = "строк",
-    hint      = "Ctrl+C — копировать",
+    hint      = "Ctrl+C - копировать",
     selectAll = "Выделить всё",
     refresh   = "Обновить",
     clear     = "Очистить",
@@ -24,9 +25,10 @@ local L = (GetLocale() == "ruRU") and {
     tipLeft   = "ЛКМ - открыть окно",
     tipRight  = "ПКМ - добавить в окно",
     hidden    = "скрыто Blizzard",
-    trTitle   = "Переводчик RU → EN",
-    trTip     = "Введите текст по-русски — получите перевод на английский",
-} or {
+    trTitle   = "Переводчик RU / EN",
+    trTip     = "Перевод с русского на английский и обратно",
+  },
+  en = {
     title     = "Copy chat",
     lines     = "lines",
     hint      = "Ctrl+C to copy",
@@ -38,9 +40,14 @@ local L = (GetLocale() == "ruRU") and {
     tipLeft   = "Left click: open window",
     tipRight  = "Right click: add to window",
     hidden    = "hidden by Blizzard",
-    trTitle   = "Translator RU → EN",
-    trTip     = "Type Russian text to get an English translation",
+    trTitle   = "Translator RU / EN",
+    trTip     = "Translate Russian to English and back",
+  },
 }
+-- looked up on every access, so the interface language can change at any time
+local L = setmetatable({}, { __index = function(_, key)
+    return STRINGS[ZamestoTV_Chat.IsRussian() and "ru" or "en"][key]
+end })
 
 -------------------------------------------------------------
 -- Options (stored in the addon's existing ConfigOptions SavedVariable)
@@ -68,6 +75,9 @@ local C = {
     btnHot = { 0.27, 0.30, 0.38, 1 },
 }
 
+-- Scroll frame templates changed over the years (UIPanelScrollFrameTemplate is a
+-- legacy template; ScrollFrameTemplate is its replacement). Try both, then fall
+-- back to a bare ScrollFrame so the window never fails to build.
 local function MakeScrollFrame(name, parent)
     for _, template in ipairs({ "UIPanelScrollFrameTemplate", "ScrollFrameTemplate" }) do
         local ok, frame = pcall(CreateFrame, "ScrollFrame", name, parent, template)
@@ -130,6 +140,8 @@ local function StripFormatting(s)
     s = s:gsub("|T.-|t", "")                  -- inline textures
     s = s:gsub("|A.-|a", "")                  -- atlas icons
     s = s:gsub("|K.-|k", "")                  -- protected names
+    s = ZamestoTV_Chat.CleanSpaces(s)
+    s = s:gsub("|n", "\n")                   -- translation on its own line
     s = s:gsub("||", "|")
     return s
 end
@@ -175,7 +187,7 @@ local function UpdateLineCount(f)
     local n = (text == "") and 0 or (select(2, text:gsub("\n", "")) + 1)
     local label = n .. " " .. L.lines
     if hiddenLines > 0 then
-        label = label .. "  |cFFFFA860(" .. L.hidden .. ": " .. hiddenLines .. ")|r"
+        label = label .. " |cFFFFA860(" .. L.hidden .. ": " .. hiddenLines .. ")|r"
     end
     f.Count:SetText(label)
 end
@@ -360,6 +372,17 @@ local function CreateWindow()
     grip:SetScript("OnMouseDown", function() f:StartSizing("BOTTOMRIGHT") end)
     grip:SetScript("OnMouseUp", function() f:StopMovingOrSizing() end)
 
+    f.RefreshCheck = RefreshCheck
+    ZamestoTV_Chat.OnLanguageChanged(function()
+        title:SetText(L.title)
+        hint:SetText(L.hint)
+        b1.label:SetText(L.selectAll)
+        b2.label:SetText(L.refresh)
+        b3.label:SetText(L.clear)
+        cbLabel:SetText(L.plain)
+        UpdateLineCount(f)
+    end)
+
     -- ESC closes the window
     tinsert(UISpecialFrames, "CopyChatFrame")
 
@@ -393,6 +416,14 @@ local function DisplayText(text, mode, source)
 
     UpdateLineCount(f)
     ScrollToBottom(f)
+end
+
+-- used by the settings page when "plain text" is changed there
+function ZamestoTV_RefreshCopyWindow()
+    if TheFrame and TheFrame:IsShown() then
+        TheFrame.RefreshCheck()
+        RefreshFromSource(TheFrame)
+    end
 end
 
 -------------------------------------------------------------

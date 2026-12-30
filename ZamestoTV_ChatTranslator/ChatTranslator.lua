@@ -11,13 +11,34 @@ local TranslationCache = {}
 local LangCache        = {}
 local CACHE_LIMIT      = 3000
 local translationCount = 0
+local FormsStore = {}          -- English word forms -> Russian form (RussianTranslationForms)
 
-local OPTIONS_BUILT        = false
-local SETTINGS_CATEGORY_ID = nil
 
 -- Midnight (12.0+): chat payloads can be "secret" values in restricted
 -- situations. Such strings must not be inspected or modified.
 local issecret = issecretvalue or function() return false end
+
+-- Interface language: "ru", "en" or "auto" (follow the game client). Read at call
+-- time, so a change in the settings applies without a reload.
+local function IsRussian()
+    local lang = ConfigOptions and ConfigOptions.uiLang
+    if lang == "ru" then return true end
+    if lang == "en" then return false end
+    return GetLocale() == "ruRU"
+end
+
+local function T(ru, en) return IsRussian() and ru or en end
+
+local languageListeners = {}
+local function OnLanguageChanged(fn) languageListeners[#languageListeners + 1] = fn end
+
+local function SetLanguage(lang)
+    ConfigOptions.uiLang = lang
+    for _, fn in ipairs(languageListeners) do
+        local ok, err = pcall(fn)
+        if not ok then geterrorhandler()(err) end
+    end
+end
 
 local function CountEntries(t)
     local n = 0
@@ -31,7 +52,7 @@ local function ClearCaches()
 end
 
 local function Print(msg)
-    DEFAULT_CHAT_FRAME:AddMessage("|cFF4DB8FFПереводчик чата|r  " .. msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cFF4DB8FF" .. T("Переводчик чата", "Chat Translator") .. "|r " .. msg)
 end
 
 ---------------------------------------------------------
@@ -41,7 +62,8 @@ local function InitializeSavedVariables()
     if ConfigOptions.globalTranslation  == nil then ConfigOptions.globalTranslation  = true  end
     if ConfigOptions.channelTranslation == nil then ConfigOptions.channelTranslation = true  end
     if ConfigOptions.wordByWord         == nil then ConfigOptions.wordByWord         = true  end
-    if ConfigOptions.translateEnglish   == nil then ConfigOptions.translateEnglish   = false end
+    if ConfigOptions.translateEnglish   == nil then ConfigOptions.translateEnglish   = (GetLocale() == "ruRU") end
+    if ConfigOptions.russianGrammar     == nil then ConfigOptions.russianGrammar     = true  end
     if ConfigOptions.showLanguageTag    == nil then ConfigOptions.showLanguageTag    = true  end
 
     local ps = ConfigOptions.prefixStyle
@@ -49,6 +71,21 @@ local function InitializeSavedVariables()
         -- "short" => DEU, "word" => GERMAN, "none" => no tag (unless translated)
         ConfigOptions.prefixStyle = "short"
     end
+
+    local ru = GetLocale() == "ruRU"
+    local defaults = {
+        enabled = true, incomingRuEn = not ru, outgoing = "off", showIndicator = true,
+        appendOriginal = false, showFlags = true, showTags = true, longMode = "link", longLimit = 120, translationColor = "green",
+        showMinimap = true,
+    }
+    for k, v in pairs(defaults) do
+        if ConfigOptions[k] == nil then ConfigOptions[k] = v end
+    end
+    if ConfigOptions.prefixStyle == "none" then          -- old "hide" choice
+        ConfigOptions.prefixStyle, ConfigOptions.showLanguageTag = "short", false
+    end
+    ConfigOptions.chats = ConfigOptions.chats or {}
+    if ConfigOptions.uiLang == nil then ConfigOptions.uiLang = "auto" end
 end
 
 ---------------------------------------------------------
@@ -66,7 +103,7 @@ local FLAG_FILES = {
 
 local LANG_SHORT = {
     english = "ENG", german = "DEU", french = "FRA", spanish = "ESP",
-    portuguese = "POR", italian = "ITA", russian = "РУС",
+    portuguese = "POR", italian = "ITA",
 }
 
 -- |Tpath:height:width:offsetX:offsetY|t
@@ -99,6 +136,8 @@ local function Utf8Lower(s)
     return s
 end
 
+-- Unusual space-like characters (no-break, thin, zero-width, ideographic spaces, "▯" boxes, ...) are
+-- turned into ordinary spaces / removed, so words are split correctly and no empty boxes are shown.
 local function NormalizeSpaces(s)
     if type(s) ~= "string" or not s:find("[\194\226\227\239]") then return s end
     local original = s
@@ -210,6 +249,10 @@ end
 
 ---------------------------------------------------------
 -- Language detection
+--  * words are scored per language; words shared between languages
+--    ("como", "con", "una", ...) split their point between them
+--  * accented letters add extra evidence
+--  * ties / weak evidence => "unknown" (no wrong flag is shown)
 ---------------------------------------------------------
 local WORD_LISTS = {
     german = {
@@ -380,7 +423,7 @@ end
 ---------------------------------------------------------
 local function InitializeTranslations()
     if not RussianTranslationChat or type(RussianTranslationChat) ~= "table" then
-        Print("|cFFFF5555Ошибка загрузки переводов|r")
+        Print("|cFFFF5555" .. T("Ошибка загрузки переводов", "Failed to load translations") .. "|r")
         return
     end
 
@@ -398,8 +441,17 @@ local function InitializeTranslations()
         end
     end
 
+    FormsStore = (type(RussianTranslationForms) == "table") and RussianTranslationForms or {}
+    for _ in pairs(FormsStore) do count = count + 1 end
+
+    -- the grammar module reads the same dictionaries
+    if ZamestoTV_RuGrammar and ZamestoTV_RuGrammar.SetSources then
+        ZamestoTV_RuGrammar.SetSources(function(w) return TranslationStore[w] end,
+                                       function(w) return FormsStore[w] end)
+    end
+
     translationCount = count
-    Print("Загружено переводов: |cFF4ADE80" .. count .. "|r")
+    Print(T("Загружено переводов: ", "Translations loaded: ") .. "|cFF4ADE80" .. count .. "|r")
 end
 
 ---------------------------------------------------------
@@ -412,8 +464,11 @@ end
 local WORD_PATTERN = "[%w'+\128-\255]+"
 local MAX_PHRASE   = 7
 
+-- Single-word lookup with a conservative fallback for English plurals and
+-- possessives ("guys's", "parties", "boxes", "players"): the stem must be
+-- at least 3 letters long and present in the dictionary.
 local function LookupWord(w)
-    local dst = TranslationStore[w]
+    local dst = TranslationStore[w] or FormsStore[w]
     if dst then return dst end
 
     -- "tank+healer": translate the parts around the "+" one by one
@@ -455,12 +510,27 @@ local function LookupWord(w)
     return nil
 end
 
+-- keeps a capital first letter: "Kill the boss" -> "Убей босса"
+local function UpperFirstCyr(res, body)
+    if not body:find("^%u") then return res end
+    local b1, b2 = res:byte(1, 2)
+    if b1 == 208 and b2 and b2 >= 176 and b2 <= 191 then return string.char(208, b2 - 32) .. res:sub(3) end
+    if b1 == 209 and b2 and b2 >= 128 and b2 <= 143 then return string.char(208, b2 + 32) .. res:sub(3) end
+    if b1 == 209 and b2 == 145 then return "Ё" .. res:sub(3) end
+    return res
+end
+
 local function TranslateTextPart(part)
     local lead, body, trail = part:match("^([%s%p]*)(.-)([%s%p]*)$")
     if not body or body == "" or tonumber(body) then return nil end
 
+    local grammarOn = ConfigOptions.russianGrammar ~= false and ZamestoTV_RuGrammar ~= nil
+                      and ZamestoTV_RuGrammar.IsReady()
+
     -- 1) whole text part matches a stored phrase
-    local whole = TranslationStore[Utf8Lower(body)]
+    local lowered = Utf8Lower(body)
+    local whole = TranslationStore[lowered]
+    if whole and grammarOn and ZamestoTV_RuGrammar.SkipPhrase(lowered) then whole = nil end
     if whole then
         return lead .. whole .. trail
     end
@@ -477,7 +547,7 @@ local function TranslateTextPart(part)
         local word = body:sub(s, e)
         list[#list + 1] = {
             w   = word,
-            l   = Utf8Lower(word),
+            l   = (Utf8Lower(word):gsub("\226\128\153", "'")),     -- typographic apostrophe
             sep = body:sub(e + 1, (nextS or (#body + 1)) - 1),
         }
         pos = e + 1
@@ -485,7 +555,7 @@ local function TranslateTextPart(part)
     if #list == 0 then return nil end
 
     -- 3) greedy longest phrase first
-    local out, found, i, count = {}, false, 1, #list
+    local out, units, found, i, count = {}, {}, false, 1, #list
     while i <= count do
         local matched = false
         for n = math.min(MAX_PHRASE, count - i + 1), 1, -1 do
@@ -503,10 +573,18 @@ local function TranslateTextPart(part)
                 if n == 1 then
                     dst = LookupWord(keys[1])
                 else
-                    dst = TranslationStore[table.concat(keys, " ")]
+                    local pk = table.concat(keys, " ")
+                    dst = TranslationStore[pk]
+                    if dst and grammarOn and ZamestoTV_RuGrammar.SkipPhrase(pk) then dst = nil end
                 end
                 if dst then
-                    out[#out + 1] = dst .. list[i + n - 1].sep
+                    local last = list[i + n - 1]
+                    out[#out + 1] = dst .. last.sep
+                    if n == 1 then
+                        units[#units + 1] = { en = keys[1], raw = list[i].w, dst = dst, sep = last.sep }
+                    else
+                        units[#units + 1] = { phrase = true, dst = dst, sep = last.sep }
+                    end
                     i = i + n
                     matched, found = true, true
                     break
@@ -515,12 +593,22 @@ local function TranslateTextPart(part)
         end
         if not matched then
             out[#out + 1] = list[i].w .. list[i].sep
+            units[#units + 1] = { en = list[i].l, raw = list[i].w, sep = list[i].sep }
             i = i + 1
         end
     end
 
     if not found then return nil end
-    return lead .. pre .. table.concat(out) .. trail
+
+    -- 4) Russian grammar: cases, agreement, conjugation (falls back to the plain word-by-word text)
+    local result
+    if grammarOn then
+        local ok, res = pcall(ZamestoTV_RuGrammar.Run, units)
+        if ok and type(res) == "string" and res ~= "" then
+            result = UpperFirstCyr(res, body)
+        end
+    end
+    return lead .. pre .. (result or table.concat(out)) .. trail
 end
 
 local ESCAPES = { "|c", "|r", "|H", "|h", "|T", "|t", "|A", "|a", "|K", "|k", "|n" }
@@ -565,40 +653,64 @@ local function TranslateMessage(msg)
 end
 
 ---------------------------------------------------------
--- Prefix builder
+-- Language marker: flag and/or text tag
 ---------------------------------------------------------
-local function BuildPrefix(lang, hasTranslation)
-    if hasTranslation then
-        return GetLanguageIcon("russian") .. " |cFF4ADE80перевод|r  "
-    end
-
-    if not ConfigOptions.showLanguageTag or ConfigOptions.prefixStyle == "none" then
-        return ""
-    end
-
+local function Marker(lang)
     local icon = GetLanguageIcon(lang)
-    if icon == "" then return "" end
-
-    if ConfigOptions.prefixStyle == "word" then
-        return icon .. " |cFF9AA0A6" .. lang:upper() .. "|r  "
+    if not ConfigOptions.showLanguageTag or icon == "" then return "" end
+    local parts = {}
+    if ConfigOptions.showFlags ~= false then parts[#parts + 1] = icon end
+    if ConfigOptions.showTags ~= false then
+        local tag = ConfigOptions.prefixStyle == "word" and lang:upper()
+            or LANG_SHORT[lang] or T("РУС", "RUS")
+        parts[#parts + 1] = "|cFF9AA0A6" .. tag .. "|r"
     end
-    return icon .. " |cFF9AA0A6" .. (LANG_SHORT[lang] or "") .. "|r  "
+    return table.concat(parts, " ")
+end
+
+local function BuildPrefix(lang)
+    local marker = Marker(lang)
+    return marker == "" and "" or marker .. " "
 end
 
 ---------------------------------------------------------
 -- Chat filter
 ---------------------------------------------------------
+local CHAT_GROUP = {
+    CHAT_MSG_SAY = "say", CHAT_MSG_YELL = "say",
+    CHAT_MSG_PARTY = "party", CHAT_MSG_PARTY_LEADER = "party",
+    CHAT_MSG_RAID = "raid", CHAT_MSG_RAID_LEADER = "raid", CHAT_MSG_RAID_WARNING = "raid",
+    CHAT_MSG_INSTANCE_CHAT = "instance", CHAT_MSG_INSTANCE_CHAT_LEADER = "instance",
+    CHAT_MSG_GUILD = "guild", CHAT_MSG_OFFICER = "guild",
+    CHAT_MSG_WHISPER = "whisper",
+}
+
 local function ShouldTranslateEvent(event)
+    if ConfigOptions.enabled == false then return false end
     if event == "CHAT_MSG_CHANNEL" then
         return ConfigOptions.channelTranslation
     end
+    if ConfigOptions.chats and ConfigOptions.chats[CHAT_GROUP[event]] == false then return false end
     return ConfigOptions.globalTranslation
 end
 
+-- Mandatory: only messages written by players. Server notices such as "<zone> is under attack!"
+-- arrive through the same channel event, but carry no player GUID. Unknown = not a player.
+local function IsFromPlayer(sender, guid)
+    if issecret(sender) or issecret(guid) then return false end
+    if type(sender) ~= "string" or sender == "" then return false end
+    return type(guid) == "string" and guid:sub(1, 7) == "Player-"
+end
+
 local function ChatFilter(self, event, message, sender, ...)
+    -- Midnight (12.x): in restricted content chat text is a "secret value"; any
+    -- string operation on it raises an error, so it is left to Blizzard.
     if issecret(message) then return false end
     if type(message) ~= "string" or message == "" then return false end
     if not ShouldTranslateEvent(event) then return false end
+
+    local lineID, guid = select(9, ...)     -- payload arguments 11 and 12
+    if not IsFromPlayer(sender, guid) then return false end
 
     -- Detection works on the plain text only: links never influence the result
     local lang = DetectLanguage(message)
@@ -606,25 +718,14 @@ local function ChatFilter(self, event, message, sender, ...)
         return false -- nothing but links / symbols
     end
 
-    if lang == "english" or lang == "unknown" then
-        local translation = ConfigOptions.translateEnglish and TranslateMessage(message) or nil
-        if translation then
-            return false, BuildPrefix(lang, true) .. translation, sender, ...
-        end
-        if lang == "english" then
-            local prefix = BuildPrefix(lang, false)
-            if prefix ~= "" then
-                return false, prefix .. message, sender, ...
-            end
-        end
-        return false
-    end
-
-    local prefix = BuildPrefix(lang, false)
-    if prefix == "" then return false end
-    return false, prefix .. message, sender, ...
+    local clean = NormalizeSpaces(message)
+    local out = ZamestoTV_Display.Compose(clean, lang, BuildPrefix(lang), guid, lineID)
+    if out == message then return false end
+    return false, out, sender, ...
 end
 
+-- A chat filter that errors can break the whole chat window, so the real filter
+-- runs under pcall: on any unexpected error the message is simply shown as is.
 local function SafeChatFilter(...)
     local function finish(ok, ...)
         if not ok then return false end
@@ -648,6 +749,8 @@ local FILTER_EVENTS = {
     "CHAT_MSG_INSTANCE_CHAT",
     "CHAT_MSG_INSTANCE_CHAT_LEADER",
     "CHAT_MSG_RAID_WARNING",
+    "CHAT_MSG_GUILD",
+    "CHAT_MSG_OFFICER",
 }
 
 -- WoW Forever / Mainline 12.x: the helpers live in ChatFrameUtil; the old
@@ -682,426 +785,45 @@ end
 SLASH_ZCHAT_GLOBAL1 = "/achat"
 SlashCmdList["ZCHAT_GLOBAL"] = function()
     ConfigOptions.globalTranslation = not ConfigOptions.globalTranslation
-    Print("Личные чаты " .. (ConfigOptions.globalTranslation and "|cFF4ADE80включены|r" or "|cFFFF5555выключены|r"))
+    Print(T("Личные чаты: ", "Private chats: ") .. (ConfigOptions.globalTranslation and "|cFF4ADE80ON|r" or "|cFFFF5555OFF|r"))
 end
 
 SLASH_ZCHAT_PUBLIC1 = "/gchat"
 SlashCmdList["ZCHAT_PUBLIC"] = function()
     ConfigOptions.channelTranslation = not ConfigOptions.channelTranslation
-    Print("Публичные каналы " .. (ConfigOptions.channelTranslation and "|cFF4ADE80включены|r" or "|cFFFF5555выключены|r"))
+    Print(T("Публичные каналы: ", "Public channels: ") .. (ConfigOptions.channelTranslation and "|cFF4ADE80ON|r" or "|cFFFF5555OFF|r"))
+end
+
+local function IsLockdown()
+    return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() or false
+end
+
+local function OpenSettings()
+    if InCombatLockdown and InCombatLockdown() then
+        Print(T("Настройки нельзя открыть в бою.", "Settings cannot be opened in combat."))
+    elseif Settings and Settings.OpenToCategory and ZamestoTV_Chat.categoryID then
+        Settings.OpenToCategory(ZamestoTV_Chat.categoryID)
+    end
 end
 
 SLASH_ZCHAT_OPTIONS1 = "/zchat"
-SlashCmdList["ZCHAT_OPTIONS"] = function()
-    if Settings and Settings.OpenToCategory and SETTINGS_CATEGORY_ID then
-        Settings.OpenToCategory(SETTINGS_CATEGORY_ID)
-    elseif InterfaceOptionsFrame_OpenToCategory then
-        InterfaceOptionsFrame_OpenToCategory("ZamestoTV Chat Translator")
-        InterfaceOptionsFrame_OpenToCategory("ZamestoTV Chat Translator")
-    end
-end
+SlashCmdList["ZCHAT_OPTIONS"] = OpenSettings
+
+-- shared with ChatDisplay.lua, Outgoing.lua, Minimap.lua and Translator.lua
+ZamestoTV_Chat = {
+    T = T, IsRussian = IsRussian, SetLanguage = SetLanguage, OnLanguageChanged = OnLanguageChanged,
+    TranslationCount = function() return translationCount end, Print = Print, OpenSettings = OpenSettings, IsLockdown = IsLockdown,
+    TranslateEnRu = TranslateMessage, EscapesPreserved = EscapesPreserved, CleanSpaces = NormalizeSpaces, ClearCaches = ClearCaches,
+}
 
 SLASH_ZCHAT_CLEARCACHE1 = "/zchatcache"
 SlashCmdList["ZCHAT_CLEARCACHE"] = function()
     ClearCaches()
-    Print("Кеш очищен")
+    Print(T("Кеш очищен", "Cache cleared"))
 end
 
----------------------------------------------------------
--- Settings UI  (flat / modern look, textures only => works on every client)
----------------------------------------------------------
-local C = {
-    card    = { 0.115, 0.120, 0.150, 0.92 },
-    inset   = { 0.060, 0.062, 0.080, 0.95 },
-    line    = { 1, 1, 1, 0.07 },
-    accent  = { 0.30, 0.72, 1.00 },
-    off     = { 0.27, 0.28, 0.33 },
-    btn     = { 0.20, 0.22, 0.28, 1 },
-    btnHot  = { 0.27, 0.30, 0.38, 1 },
-    muted   = { 0.60, 0.63, 0.68 },
-}
-
-local function Fill(frame, layer, c, a)
-    local t = frame:CreateTexture(nil, layer or "BACKGROUND")
-    t:SetColorTexture(c[1], c[2], c[3], a or c[4] or 1)
-    return t
-end
-
-local function CreateSwitch(parent, get)
-    local sw = CreateFrame("Frame", nil, parent)
-    sw:SetSize(40, 20)
-
-    sw.track = Fill(sw, "BACKGROUND", C.off)
-    sw.track:SetAllPoints()
-
-    sw.knob = sw:CreateTexture(nil, "ARTWORK")
-    sw.knob:SetColorTexture(1, 1, 1, 1)
-    sw.knob:SetSize(14, 14)
-
-    sw.pos, sw.target = 0, 0
-
-    function sw:Apply()
-        local p = self.pos
-        self.knob:ClearAllPoints()
-        self.knob:SetPoint("LEFT", self, "LEFT", 3 + p * 20, 0)
-        self.track:SetColorTexture(
-            C.off[1] + (C.accent[1] - C.off[1]) * p,
-            C.off[2] + (C.accent[2] - C.off[2]) * p,
-            C.off[3] + (C.accent[3] - C.off[3]) * p, 1)
-    end
-
-    function sw:Refresh(instant)
-        self.target = get() and 1 or 0
-        if instant then
-            self.pos = self.target
-            self:Apply()
-        end
-    end
-
-    sw:SetScript("OnUpdate", function(self, elapsed)
-        if self.pos == self.target then return end
-        local step = elapsed * 9
-        if self.pos < self.target then
-            self.pos = math.min(self.target, self.pos + step)
-        else
-            self.pos = math.max(self.target, self.pos - step)
-        end
-        self:Apply()
-    end)
-
-    sw:Refresh(true)
-    return sw
-end
-
-local function CreateFlatButton(parent, text, width, onClick)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetSize(width, 26)
-    b.bg = Fill(b, "BACKGROUND", C.btn)
-    b.bg:SetAllPoints()
-    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    b.label:SetPoint("CENTER")
-    b.label:SetText(text)
-    b:SetScript("OnEnter", function(self) self.bg:SetColorTexture(unpack(C.btnHot)) end)
-    b:SetScript("OnLeave", function(self) self.bg:SetColorTexture(unpack(C.btn)) end)
-    b:SetScript("OnMouseDown", function(self) self.label:SetPoint("CENTER", 0, -1) end)
-    b:SetScript("OnMouseUp",   function(self) self.label:SetPoint("CENTER", 0, 0) end)
-    b:SetScript("OnClick", onClick)
-    return b
-end
-
-local ROW_H = 44
-
--- A card (section) with an accent bar and a title
-local function CreateCard(parent, prev, title)
-    local card = CreateFrame("Frame", nil, parent)
-    if prev then
-        card:SetPoint("TOPLEFT",  prev, "BOTTOMLEFT",  0, -12)
-        card:SetPoint("TOPRIGHT", prev, "BOTTOMRIGHT", 0, -12)
-    end
-
-    card.bg = Fill(card, "BACKGROUND", C.card)
-    card.bg:SetAllPoints()
-
-    local bar = Fill(card, "BORDER", C.accent, 1)
-    bar:SetPoint("TOPLEFT")
-    bar:SetPoint("BOTTOMLEFT")
-    bar:SetWidth(3)
-
-    local t = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    t:SetPoint("TOPLEFT", 16, -12)
-    t:SetText(title)
-    t:SetTextColor(C.accent[1], C.accent[2], C.accent[3])
-
-    card.y = 38
-    card.refreshers = {}
-    card:SetHeight(card.y + 8)
-    return card
-end
-
-local function GrowCard(card, h)
-    card.y = card.y + h
-    card:SetHeight(card.y + 8)
-end
-
-local function AddDivider(card)
-    local d = Fill(card, "BORDER", C.line)
-    d:SetPoint("TOPLEFT", 16, -(card.y))
-    d:SetPoint("TOPRIGHT", -16, -(card.y))
-    d:SetHeight(1)
-end
-
-local function AddLabels(row, label, desc, rightAnchor)
-    local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", 16, -6)
-    fs:SetPoint("RIGHT", rightAnchor, "LEFT", -16, 0)
-    fs:SetJustifyH("LEFT")
-    fs:SetText(label)
-
-    if desc then
-        local d = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        d:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -2)
-        d:SetPoint("RIGHT", rightAnchor, "LEFT", -16, 0)
-        d:SetJustifyH("LEFT")
-        d:SetWordWrap(true)
-        d:SetText(desc)
-    end
-end
-
-local function AddToggle(card, label, desc, get, set)
-    if card.y > 38 then AddDivider(card) end
-
-    local row = CreateFrame("Button", nil, card)
-    row:SetPoint("TOPLEFT", 0, -card.y)
-    row:SetPoint("TOPRIGHT", 0, -card.y)
-    row:SetHeight(ROW_H)
-    Fill(row, "HIGHLIGHT", { 1, 1, 1 }, 0.04):SetAllPoints()
-
-    local sw = CreateSwitch(row, get)
-    sw:SetPoint("RIGHT", -16, 0)
-    AddLabels(row, label, desc, sw)
-
-    row:SetScript("OnClick", function()
-        set(not get())
-        sw:Refresh()
-    end)
-
-    card.refreshers[#card.refreshers + 1] = function() sw:Refresh(true) end
-    GrowCard(card, ROW_H)
-end
-
--- Segmented selector: options = { {value, text}, ... }
-local function AddSegmented(card, label, desc, options, get, set)
-    if card.y > 38 then AddDivider(card) end
-
-    local row = CreateFrame("Frame", nil, card)
-    row:SetPoint("TOPLEFT", 0, -card.y)
-    row:SetPoint("TOPRIGHT", 0, -card.y)
-    row:SetHeight(ROW_H)
-
-    local segW = 86
-    local holder = CreateFrame("Frame", nil, row)
-    holder:SetSize(segW * #options, 24)
-    holder:SetPoint("RIGHT", -16, 0)
-    Fill(holder, "BACKGROUND", C.inset):SetAllPoints()
-
-    AddLabels(row, label, desc, holder)
-
-    local buttons = {}
-    local function Refresh()
-        local cur = get()
-        for _, b in ipairs(buttons) do
-            local active = (b.value == cur)
-            if active then
-                b.bg:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 1)
-                b.label:SetTextColor(0.05, 0.07, 0.10)
-            else
-                b.bg:SetColorTexture(0, 0, 0, 0)
-                b.label:SetTextColor(0.85, 0.87, 0.90)
-            end
-        end
-    end
-
-    for i, opt in ipairs(options) do
-        local b = CreateFrame("Button", nil, holder)
-        b:SetSize(segW - 2, 20)
-        b:SetPoint("LEFT", 1 + (i - 1) * segW, 0)
-        b.value = opt[1]
-        b.bg = Fill(b, "ARTWORK", { 0, 0, 0, 0 })
-        b.bg:SetAllPoints()
-        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        b.label:SetPoint("CENTER")
-        b.label:SetText(opt[2])
-        b:SetScript("OnClick", function(self)
-            set(self.value)
-            Refresh()
-        end)
-        buttons[#buttons + 1] = b
-    end
-
-    Refresh()
-    card.refreshers[#card.refreshers + 1] = Refresh
-    GrowCard(card, ROW_H)
-    return Refresh
-end
-
-local function BuildOptionsPanel()
-    if OPTIONS_BUILT then return end
-    OPTIONS_BUILT = true
-
-    local panel = CreateFrame("Frame")
-    panel.name = "ZamestoTV Chat Translator"
-
-    -- Scrollable canvas (so the panel fits any window size)
-    local scroll = CreateFrame("ScrollFrame", nil, panel)
-    scroll:SetPoint("TOPLEFT", 0, 0)
-    scroll:SetPoint("BOTTOMRIGHT", 0, 0)
-
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(600, 700)
-    scroll:SetScrollChild(content)
-
-    scroll:SetScript("OnSizeChanged", function(_, w) content:SetWidth(math.max(300, w)) end)
-    scroll:EnableMouseWheel(true)
-    scroll:SetScript("OnMouseWheel", function(self, delta)
-        local range = self:GetVerticalScrollRange()
-        local new = math.max(0, math.min(range, self:GetVerticalScroll() - delta * 40))
-        self:SetVerticalScroll(new)
-    end)
-
-    -- Header ------------------------------------------------
-    local header = CreateFrame("Frame", nil, content)
-    header:SetPoint("TOPLEFT", 16, -16)
-    header:SetPoint("TOPRIGHT", -16, -16)
-    header:SetHeight(52)
-
-    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 0, 0)
-    title:SetText("ZamestoTV Chat Translator")
-    title:SetTextColor(1, 1, 1)
-
-    local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-    local okV, version = pcall(getMeta, ADDON_NAME, "Version")
-    if okV and version then
-        local v = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        v:SetPoint("LEFT", title, "RIGHT", 8, -1)
-        v:SetText("v" .. version)
-    end
-
-    local sub = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    sub:SetText("/achat  ·  /gchat  ·  /zchat  ·  /zchatcache")
-
-    local line = Fill(header, "ARTWORK", C.accent, 0.8)
-    line:SetPoint("BOTTOMLEFT", 0, 0)
-    line:SetPoint("BOTTOMRIGHT", 0, 0)
-    line:SetHeight(2)
-
-    -- Card 1: what to translate ------------------------------
-    local c1 = CreateCard(content, header, "Что переводить")
-    c1:ClearAllPoints()
-    c1:SetPoint("TOPLEFT",  header, "BOTTOMLEFT",  0, -14)
-    c1:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -14)
-
-    AddToggle(c1,
-        "Личные чаты",
-        "Say, группа, рейд, шёпот, instance и т. п.",
-        function() return ConfigOptions.globalTranslation end,
-        function(v) ConfigOptions.globalTranslation = v end)
-
-    AddToggle(c1,
-        "Публичные каналы",
-        "Торговля, общий, поиск группы (CHAT_MSG_CHANNEL).",
-        function() return ConfigOptions.channelTranslation end,
-        function(v) ConfigOptions.channelTranslation = v end)
-
-    AddToggle(c1,
-        "Перевод по словам и фразам",
-        "Если целая фраза не найдена, переводятся отдельные слова и короткие фразы.",
-        function() return ConfigOptions.wordByWord end,
-        function(v) ConfigOptions.wordByWord = v; ClearCaches() end)
-
-    AddToggle(c1,
-        "Переводить английский",
-        "Словарь английский → русский. Ссылки на предметы и заклинания не затрагиваются.",
-        function() return ConfigOptions.translateEnglish end,
-        function(v) ConfigOptions.translateEnglish = v; ClearCaches() end)
-
-    -- Card 2: look -------------------------------------------
-    local c2 = CreateCard(content, c1, "Отображение")
-
-    local previewRefresh
-    AddToggle(c2,
-        "Показывать язык сообщения",
-        "Флаг и код языка перед сообщением.",
-        function() return ConfigOptions.showLanguageTag end,
-        function(v) ConfigOptions.showLanguageTag = v; if previewRefresh then previewRefresh() end end)
-
-    AddSegmented(c2,
-        "Стиль тега",
-        "Как подписывать язык.",
-        { { "short", "DEU" }, { "word", "GERMAN" }, { "none", "Скрыть" } },
-        function() return ConfigOptions.prefixStyle end,
-        function(v) ConfigOptions.prefixStyle = v; if previewRefresh then previewRefresh() end end)
-
-    -- live preview
-    do
-        local box = CreateFrame("Frame", nil, c2)
-        box:SetPoint("TOPLEFT", 16, -(c2.y + 4))
-        box:SetPoint("TOPRIGHT", -16, -(c2.y + 4))
-        box:SetHeight(58)
-        Fill(box, "BACKGROUND", C.inset):SetAllPoints()
-
-        local cap = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        cap:SetPoint("TOPLEFT", 8, -6)
-        cap:SetText("Предпросмотр")
-
-        local l1 = box:CreateFontString(nil, "OVERLAY", "ChatFontNormal")
-        l1:SetPoint("TOPLEFT", cap, "BOTTOMLEFT", 0, -4)
-        l1:SetJustifyH("LEFT")
-        local l2 = box:CreateFontString(nil, "OVERLAY", "ChatFontNormal")
-        l2:SetPoint("TOPLEFT", l1, "BOTTOMLEFT", 0, -2)
-        l2:SetJustifyH("LEFT")
-
-        previewRefresh = function()
-            l1:SetText(BuildPrefix("german", false) .. "Hallo zusammen, suche Gruppe für Dungeon")
-            l2:SetText(BuildPrefix("english", true) .. "привет всем, ищу танка")
-        end
-        previewRefresh()
-
-        c2.refreshers[#c2.refreshers + 1] = previewRefresh
-        GrowCard(c2, 66)
-    end
-
-    -- Card 3: maintenance ------------------------------------
-    local c3 = CreateCard(content, c2, "Служебное")
-
-    local stats = c3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    stats:SetPoint("TOPRIGHT", -16, -14)
-    local function RefreshStats()
-        stats:SetText(string.format("Переводов: %d   ·   в кеше: %d",
-            translationCount, CountEntries(TranslationCache) + CountEntries(LangCache)))
-    end
-    RefreshStats()
-    c3.refreshers[#c3.refreshers + 1] = RefreshStats
-
-    local b1 = CreateFlatButton(c3, "Очистить кеш", 150, function()
-        ClearCaches()
-        RefreshStats()
-        Print("Кеш очищен")
-    end)
-    b1:SetPoint("TOPLEFT", 16, -c3.y)
-
-    local b2 = CreateFlatButton(c3, "Перезагрузить переводы", 190, function()
-        InitializeTranslations()
-        ClearCaches()
-        RefreshStats()
-    end)
-    b2:SetPoint("LEFT", b1, "RIGHT", 10, 0)
-    GrowCard(c3, 34)
-
-    -- refresh every card whenever the panel is shown
-    panel:SetScript("OnShow", function()
-        for _, card in ipairs({ c1, c2, c3 }) do
-            for _, fn in ipairs(card.refreshers) do fn() end
-        end
-    end)
-
-    content:SetHeight(16 + 52 + 14 + c1:GetHeight() + 12 + c2:GetHeight() + 12 + c3:GetHeight() + 24)
-
-    if Settings and Settings.RegisterCanvasLayoutCategory then
-        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-        Settings.RegisterAddOnCategory(category)
-        if category then
-            if category.GetID then
-                SETTINGS_CATEGORY_ID = category:GetID()
-            elseif category.ID then
-                SETTINGS_CATEGORY_ID = category.ID
-            end
-        end
-    else
-        InterfaceOptions_AddCategory(panel)
-    end
-end
+ZamestoTV_Chat.Marker = Marker
+ZamestoTV_Chat.Reload = function() InitializeTranslations(); ClearCaches() end
 
 ---------------------------------------------------------
 -- Init
@@ -1114,5 +836,4 @@ init:SetScript("OnEvent", function()
     ClearCaches()
     UnregisterFilters()
     RegisterFilters()
-    BuildOptionsPanel()
 end)
